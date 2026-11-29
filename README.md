@@ -38,4 +38,5 @@ Commits are signed off (`git commit -s`).
 
 ## License
 
-norca-pki is licensed under the [Mozilla Public License 2.0](LICENSE), like the deployer it comes from.
+norca-pki is licensed under the [Apache License 2.0](LICENSE), like the deployer it comes from; see also
+[NOTICE](NOTICE).
