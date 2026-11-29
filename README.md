@@ -35,3 +35,7 @@ make fmt       # gofmt of the toolchain in go.mod
 ```
 
 Commits are signed off (`git commit -s`).
+
+## License
+
+norca-pki is licensed under the [Mozilla Public License 2.0](LICENSE), like the deployer it comes from.

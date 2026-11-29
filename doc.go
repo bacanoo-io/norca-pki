@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
 // Package pki issues the certificates of a Norca cluster: the cluster CA,
 // the identities of servers and clients (the names Norca verifies), SPIFFE
 // IDs, intermediate CAs, and the name-constrained node CA that signs the
