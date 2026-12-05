@@ -10,13 +10,13 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"fmt"
 	"math/big"
 	"net"
 	"net/url"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 )
@@ -27,8 +27,9 @@ type Identity struct {
 	// Organization and OrganizationalUnit are the optional O and OU of the
 	// leaf subject, next to the CN. Empty leaves the subject CN only. They
 	// belong to the signer's identity: ParseCSR never takes them from a
-	// request. Reusable compares them as sets (order and duplicates do not
-	// matter).
+	// request. Reusable compares them as sets (order, duplicates and
+	// empty strings do not matter; empty strings are not issued). Each value is
+	// its own RDN, in the order O, OU, CN.
 	Organization       []string
 	OrganizationalUnit []string
 	DNS                []string
@@ -160,21 +161,63 @@ func (ca *CertificateAuthority) leafEnd(validity time.Duration) (time.Time, erro
 
 // leafTemplate is a leaf certificate (server and client auth) of the identity.
 func leafTemplate(id Identity) *x509.Certificate {
+	orgs, units := nonEmpty(id.Organization), nonEmpty(id.OrganizationalUnit)
 	template := &x509.Certificate{
-		Subject: pkix.Name{
-			CommonName:         id.CN,
-			Organization:       slices.Clone(id.Organization),
-			OrganizationalUnit: slices.Clone(id.OrganizationalUnit),
-		},
+		Subject:     pkix.Name{CommonName: id.CN, Organization: orgs, OrganizationalUnit: units},
 		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 		DNSNames:    id.DNS,
 		IPAddresses: id.IPs,
 	}
+	if len(orgs) > 0 || len(units) > 0 {
+		// pkix.Name packs the values of one type into a single multi-valued
+		// RDN; peers that match a DN string expect one RDN per value, in the
+		// order O, OU, CN.
+		template.RawSubject = subjectDER(orgs, units, id.CN)
+	}
 	if id.SPIFFE != nil {
 		template.URIs = []*url.URL{id.SPIFFE}
 	}
 	return template
+}
+
+var (
+	oidOrganization       = asn1.ObjectIdentifier{2, 5, 4, 10}
+	oidOrganizationalUnit = asn1.ObjectIdentifier{2, 5, 4, 11}
+	oidCommonName         = asn1.ObjectIdentifier{2, 5, 4, 3}
+)
+
+// subjectDER encodes the subject with one RDN per value: O, OU, then CN.
+func subjectDER(orgs, units []string, cn string) []byte {
+	var seq pkix.RDNSequence
+	add := func(oid asn1.ObjectIdentifier, v string) {
+		seq = append(seq, pkix.RelativeDistinguishedNameSET{{Type: oid, Value: v}})
+	}
+	for _, o := range orgs {
+		add(oidOrganization, o)
+	}
+	for _, u := range units {
+		add(oidOrganizationalUnit, u)
+	}
+	if cn != "" {
+		add(oidCommonName, cn)
+	}
+	der, err := asn1.Marshal(seq)
+	if err != nil {
+		panic(err) // strings and OIDs always marshal
+	}
+	return der
+}
+
+// nonEmpty returns a copy of the values without the empty strings, nil for none.
+func nonEmpty(in []string) []string {
+	var out []string
+	for _, v := range in {
+		if v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // IssueIntermediate signs an intermediate CA, e.g. for the PKI of OpenZiti:
@@ -362,15 +405,15 @@ func (ca *CertificateAuthority) Reusable(certPEM []byte, id Identity, minValidit
 	return strings.Join(SPIFFEIDs(cert), " ") == want
 }
 
-// sameSet reports whether a and b hold the same strings, ignoring order and
-// duplicates.
+// sameSet reports whether a and b hold the same strings, ignoring order,
+// duplicates and empty strings.
 func sameSet(a, b []string) bool {
 	set := map[string]bool{}
-	for _, v := range a {
+	for _, v := range nonEmpty(a) {
 		set[v] = true
 	}
 	seen := map[string]bool{}
-	for _, v := range b {
+	for _, v := range nonEmpty(b) {
 		if !set[v] {
 			return false
 		}
