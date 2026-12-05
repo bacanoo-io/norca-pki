@@ -16,15 +16,23 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
 
 // Identity is the subject and the SANs of a certificate.
 type Identity struct {
-	CN  string
-	DNS []string
-	IPs []net.IP
+	CN string
+	// Organization and OrganizationalUnit are the optional O and OU of the
+	// leaf subject, next to the CN. Empty leaves the subject CN only. They
+	// belong to the signer's identity: ParseCSR never takes them from a
+	// request. Reusable compares them as sets (order and duplicates do not
+	// matter).
+	Organization       []string
+	OrganizationalUnit []string
+	DNS                []string
+	IPs                []net.IP
 	// SPIFFE is the SPIFFE ID (URI SAN); nil for none. A certificate carries
 	// at most one, as SPIFFE and OpenZiti require.
 	SPIFFE *url.URL
@@ -104,17 +112,7 @@ func SPIFFEIDs(cert *x509.Certificate) []string {
 
 // Issue signs a leaf certificate (server and client auth) for the identity.
 func (ca *CertificateAuthority) Issue(id Identity, validYears int) (*CertificateBundle, error) {
-	template := &x509.Certificate{
-		Subject:     pkix.Name{CommonName: id.CN},
-		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
-		DNSNames:    id.DNS,
-		IPAddresses: id.IPs,
-	}
-	if id.SPIFFE != nil {
-		template.URIs = []*url.URL{id.SPIFFE}
-	}
-	return ca.sign(template, validYears)
+	return ca.sign(leafTemplate(id), validYears)
 }
 
 // IssueFor signs a leaf certificate (server and client auth) for the
@@ -163,7 +161,11 @@ func (ca *CertificateAuthority) leafEnd(validity time.Duration) (time.Time, erro
 // leafTemplate is a leaf certificate (server and client auth) of the identity.
 func leafTemplate(id Identity) *x509.Certificate {
 	template := &x509.Certificate{
-		Subject:     pkix.Name{CommonName: id.CN},
+		Subject: pkix.Name{
+			CommonName:         id.CN,
+			Organization:       slices.Clone(id.Organization),
+			OrganizationalUnit: slices.Clone(id.OrganizationalUnit),
+		},
 		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 		DNSNames:    id.DNS,
@@ -305,7 +307,10 @@ func parseIPs(raw []string) []net.IP {
 
 // Reusable reports whether an existing certificate was issued by this CA,
 // carries at least the wanted names and exactly the wanted SPIFFE ID, and
-// stays valid for minValidity. Reusing it keeps apply idempotent: an
+// stays valid for minValidity. Its subject Organization and
+// OrganizationalUnit must equal those of the identity as sets, so a
+// certificate issued before these fields existed is reusable for an identity
+// that sets neither. Reusing it keeps apply idempotent: an
 // unchanged certificate does not restart the agent.
 func (ca *CertificateAuthority) Reusable(certPEM []byte, id Identity, minValidity time.Duration) bool {
 	block, _ := pem.Decode(certPEM)
@@ -346,9 +351,30 @@ func (ca *CertificateAuthority) Reusable(certPEM []byte, id Identity, minValidit
 			return false
 		}
 	}
+	if !sameSet(cert.Subject.Organization, id.Organization) ||
+		!sameSet(cert.Subject.OrganizationalUnit, id.OrganizationalUnit) {
+		return false
+	}
 	want := ""
 	if id.SPIFFE != nil {
 		want = id.SPIFFE.String()
 	}
 	return strings.Join(SPIFFEIDs(cert), " ") == want
+}
+
+// sameSet reports whether a and b hold the same strings, ignoring order and
+// duplicates.
+func sameSet(a, b []string) bool {
+	set := map[string]bool{}
+	for _, v := range a {
+		set[v] = true
+	}
+	seen := map[string]bool{}
+	for _, v := range b {
+		if !set[v] {
+			return false
+		}
+		seen[v] = true
+	}
+	return len(seen) == len(set)
 }

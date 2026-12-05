@@ -8,6 +8,8 @@ beyond the standard library:
 - the identities Norca verifies: `ServerIdentity` (`server.<region>.norca`)
   and `ClientIdentity` (`client.<region>.norca`), with SPIFFE IDs
   (`TrustDomain`, `SPIFFEID`, `SPIFFEIDs`);
+- optional `Organization` and `OrganizationalUnit` of an `Identity` in the leaf
+  subject (the signer chooses them, never a CSR; `Reusable` compares them);
 - issuing (`Issue`, `IssueIntermediate`) and reuse checks (`Reusable`);
 - the **node CA** (`IssueNodeCA`): an intermediate with a path length of zero,
   name-constrained to the client names of one region, `localhost`,
